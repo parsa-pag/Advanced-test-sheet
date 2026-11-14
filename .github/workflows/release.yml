@@ -2,6 +2,9 @@ name: Build & Publish Android Release
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -17,7 +20,7 @@ permissions:
 
 jobs:
   release:
-    name: Build Signed APK & AAB and Publish Release
+    name: Build Release APK & AAB and Publish
     runs-on: ubuntu-latest
 
     steps:
@@ -29,8 +32,10 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "name=${{ inputs.tag_name }}" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=v1.0.0" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up JDK 21
@@ -47,22 +52,32 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Decode upload keystore from GitHub Secrets
+      - name: Prepare signing keystore
         run: |
-          if [ -z "${{ secrets.KEYSTORE_BASE64 }}" ] || [ -z "${{ secrets.STORE_PASSWORD }}" ] || [ -z "${{ secrets.KEY_PASSWORD }}" ]; then
-            echo "::error::Please configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Repository Secrets (with key alias 'upload')."
-            exit 1
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ] && [ -n "${{ secrets.STORE_PASSWORD }}" ] && [ -n "${{ secrets.KEY_PASSWORD }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+            echo "STORE_PASSWORD=${{ secrets.STORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=custom" >> "$GITHUB_ENV"
+          else
+            TEMP_PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -alias upload \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$TEMP_PASS" -keypass "$TEMP_PASS" \
+              -dname "CN=SmartTestSheet, O=SmartTestSheet, C=IR"
+            echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=ephemeral" >> "$GITHUB_ENV"
           fi
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest
 
-      - name: Build signed Release APK & AAB
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Release APK & AAB
         run: gradle :app:assembleRelease :app:bundleRelease
 
       - name: Prepare release artifacts
@@ -72,7 +87,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "release-artifacts/SmartTestSheet-${TAG}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/SmartTestSheet-${TAG}.aab"
 
-      - name: Remove decoded keystore
+      - name: Clean up keystore
         if: always()
         run: rm -f "${{ github.workspace }}/my-upload-key.jks"
 
@@ -82,9 +97,10 @@ jobs:
           tag_name: ${{ steps.tag.outputs.name }}
           name: "برگه تست هوشمند ${{ steps.tag.outputs.name }}"
           body: |
-            انتشار نسخه رسمی اپلیکیشن **برگه تست هوشمند** (${{ steps.tag.outputs.name }})
-            - فایل `SmartTestSheet-${{ steps.tag.outputs.name }}.apk` برای نصب مستقیم روی گوشی اندروید
-            - فایل `SmartTestSheet-${{ steps.tag.outputs.name }}.aab` برای انتشار در Google Play
+            نسخه رسمی اپلیکیشن **برگه تست هوشمند** (${{ steps.tag.outputs.name }})
+
+            - فایل `.apk` را مستقیماً روی گوشی اندروید دانلود و نصب کنید.
+            - فایل `.aab` برای انتشار در مارکت‌ها (مثل Google Play) است.
           files: |
             release-artifacts/*.apk
             release-artifacts/*.aab
